@@ -53,6 +53,42 @@ html, body {
 .header h1 { font-size: 18px; font-weight: 700; color: var(--accent); letter-spacing: 0.5px; }
 .header .subtitle { color: var(--muted); font-size: 13px; }
 
+.auto-scroll-btn {
+  margin-left: auto;
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 6px 12px 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surf2);
+  color: var(--muted);
+  font-size: 12px; font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: color .15s, border-color .15s, background .15s;
+  user-select: none;
+}
+.auto-scroll-btn:hover { color: var(--text); border-color: var(--muted); }
+.auto-scroll-btn.on {
+  color: var(--accent);
+  border-color: rgba(88,166,255,.45);
+  background: rgba(88,166,255,.12);
+}
+.auto-scroll-switch {
+  width: 28px; height: 16px; border-radius: 999px;
+  background: var(--surf3);
+  position: relative; flex-shrink: 0;
+  transition: background .15s;
+}
+.auto-scroll-btn.on .auto-scroll-switch { background: var(--accent); }
+.auto-scroll-switch::after {
+  content: '';
+  position: absolute; top: 2px; left: 2px;
+  width: 12px; height: 12px; border-radius: 50%;
+  background: #fff;
+  transition: transform .15s;
+}
+.auto-scroll-btn.on .auto-scroll-switch::after { transform: translateX(12px); }
+
 .main { display: flex; flex: 1; overflow: hidden; }
 
 /* ── Video List Panel (far left) ──────────────────────── */
@@ -345,10 +381,29 @@ video#player {
   display: flex; gap: 0; align-items: flex-start;
   padding: 6px 14px;
   border-bottom: 1px solid var(--border);
-  transition: background .12s;
+  transition: background .15s, box-shadow .15s, outline-color .15s;
 }
 .event-row:last-child { border-bottom: none; }
 .event-row:hover { background: rgba(255,255,255,.02); }
+.event-row.active-sync {
+  background: rgba(88,166,255,.28);
+  box-shadow: inset 4px 0 0 var(--accent), 0 0 0 1px rgba(88,166,255,.55);
+  outline: 1px solid rgba(88,166,255,.35);
+  outline-offset: -1px;
+  position: relative;
+  z-index: 1;
+}
+.event-row.active-sync .ts-btn {
+  background: var(--accent); color: #fff; border-color: var(--accent);
+  font-weight: 700; box-shadow: 0 0 0 2px rgba(88,166,255,.35);
+}
+.event-row.active-sync .event-action { color: var(--text); }
+.event-row.active-sync .event-dialogue {
+  background: rgba(88,166,255,.18);
+  border-left-color: var(--accent);
+  color: #fff;
+}
+.event-row.active-sync .char-name { text-shadow: 0 0 12px rgba(88,166,255,.35); }
 
 .ts-btn {
   background: var(--surf3); color: var(--accent);
@@ -471,6 +526,10 @@ video#player {
   <header class="header">
     <div><h1>OmniScript</h1></div>
     <span class="subtitle">结构化剧本生成 · 精选片段展示</span>
+    <button type="button" class="auto-scroll-btn" id="auto-scroll-btn" aria-pressed="false" title="开启后，结构化剧本随视频时间戳高亮并自动滚动">
+      <span class="auto-scroll-switch" aria-hidden="true"></span>
+      <span>自动滚动</span>
+    </button>
   </header>
 
   <div class="main">
@@ -563,6 +622,9 @@ let DATA = {};
 let currentVideoId = null;
 let charColors = {};
 let charIndex = 0;
+let autoScrollEnabled = false;
+let scriptTimeline = [];
+let activeEventEl = null;
 
 // ── Utilities ─────────────────────────────────────────────
 function esc(s) {
@@ -636,8 +698,100 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
     document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
     btn.classList.add('active');
     document.getElementById('pane-' + btn.dataset.tab).classList.add('active');
+    if (autoScrollEnabled && btn.dataset.tab === 'script') {
+      const v = document.getElementById('player');
+      syncScriptToTime(v.currentTime || 0, true);
+    }
   });
 });
+
+// ── Auto-scroll sync (script ↔ video) ─────────────────────
+(function setupAutoScroll() {
+  const btn = document.getElementById('auto-scroll-btn');
+  const player = document.getElementById('player');
+
+  btn.addEventListener('click', () => {
+    autoScrollEnabled = !autoScrollEnabled;
+    btn.classList.toggle('on', autoScrollEnabled);
+    btn.setAttribute('aria-pressed', autoScrollEnabled ? 'true' : 'false');
+    if (autoScrollEnabled) {
+      document.querySelector('[data-tab="script"]').click();
+      syncScriptToTime(player.currentTime || 0, true);
+    } else {
+      clearActiveEvent();
+    }
+  });
+
+  player.addEventListener('timeupdate', () => {
+    if (!autoScrollEnabled) return;
+    syncScriptToTime(player.currentTime || 0, false);
+  });
+  player.addEventListener('seeked', () => {
+    if (!autoScrollEnabled) return;
+    syncScriptToTime(player.currentTime || 0, true);
+  });
+})();
+
+function clearActiveEvent() {
+  if (activeEventEl) {
+    activeEventEl.classList.remove('active-sync');
+    activeEventEl = null;
+  }
+}
+
+function rebuildScriptTimeline() {
+  clearActiveEvent();
+  scriptTimeline = Array.from(document.querySelectorAll('#script-content .event-row[data-sec]'))
+    .map(el => ({ sec: parseFloat(el.dataset.sec), el }))
+    .filter(x => Number.isFinite(x.sec) && x.sec >= 0)
+    .sort((a, b) => a.sec - b.sec);
+}
+
+function findActiveEvent(t) {
+  let best = null;
+  for (const item of scriptTimeline) {
+    if (item.sec <= t + 0.05) best = item;
+    else break;
+  }
+  return best;
+}
+
+function scrollEventToSecondRow(el) {
+  const pane = document.getElementById('pane-script');
+  if (!pane || !pane.classList.contains('active')) return;
+  const container = document.querySelector('.tab-content');
+  if (!container) return;
+
+  // Keep highlight roughly at the second visible row.
+  const rows = Array.from(container.querySelectorAll('#script-content .event-row'));
+  const idx = rows.indexOf(el);
+  const ref = idx > 0 ? rows[idx - 1] : el;
+  const topPad = idx > 0 ? 8 : 12;
+  const target = ref.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - topPad;
+  container.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+}
+
+function syncScriptToTime(t, forceScroll) {
+  if (!scriptTimeline.length) return;
+  const item = findActiveEvent(t);
+  if (!item) return;
+
+  const changed = activeEventEl !== item.el;
+  if (changed) {
+    if (activeEventEl) activeEventEl.classList.remove('active-sync');
+    activeEventEl = item.el;
+    activeEventEl.classList.add('active-sync');
+
+    const scene = activeEventEl.closest('.scene-card');
+    if (scene && scene.classList.contains('collapsed')) {
+      scene.classList.remove('collapsed');
+    }
+  }
+
+  if ((changed || forceScroll) && autoScrollEnabled) {
+    requestAnimationFrame(() => scrollEventToSecondRow(item.el));
+  }
+}
 
 // ── Resize handles ────────────────────────────────────────
 (function() {
@@ -922,6 +1076,7 @@ function renderScript(scriptData) {
     el.style.display = 'none';
     emptyEl.style.display = '';
     document.getElementById('badge-script').textContent = '—';
+    rebuildScriptTimeline();
     return;
   }
 
@@ -952,6 +1107,11 @@ function renderScript(scriptData) {
   el.style.display = 'block';
   emptyEl.style.display = 'none';
   document.getElementById('badge-script').textContent = scenes.length;
+  rebuildScriptTimeline();
+  if (autoScrollEnabled) {
+    const v = document.getElementById('player');
+    syncScriptToTime(v.currentTime || 0, true);
+  }
 }
 
 function renderEvent(ev) {
@@ -971,8 +1131,9 @@ function renderEvent(ev) {
   const audioHtml = ev.audio_cue
     ? `<div class="audio-cue">🎵 ${esc(ev.audio_cue)}</div>` : '';
   const ts = ev.timestamp || '';
+  const sec = ts ? tsToSec(ts) : '';
 
-  return `<div class="event-row">
+  return `<div class="event-row" data-sec="${sec}">
     <button class="ts-btn" onclick="seekTo('${esc(ts)}')" title="跳转到 ${esc(ts)}">${esc(ts)}</button>
     <div class="event-body">
       <div>${charHtml}${vtHtml}${actionHtml}${exprHtml}</div>
